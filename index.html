@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IDA View</title>
+<meta name="claude:search" content="Un outil de reverse engineering qui transforme un listing de désassemblage collé (format Ghidra ou objdump) en un document façon IDA Pro : vue désassemblée colorée et vue graphe des blocs de base avec les branches. Pour étudier des binaires lors de TP de rétro-ingénierie.">
+<style>
+/* VOICE  outil de travail, dense et technique
+   IDEA   la fenêtre IDA Pro : IDA View-A sombre + Graph view
+   PICTURE le listing collé rendu en désassemblage coloré, puis en graphe de blocs
+   COLOUR  ardoise #1b1d23, encre claire, bleu mnémonique, orange adresse, vert commentaire
+   TYPE    JetBrains Mono partout, Inter pour le châssis
+   LAYOUT  barre d'outils en haut, saisie à gauche, document IDA à droite ; empilé sur mobile */
+:root{color-scheme:dark;--bg:#14161b;--panel:#1b1d23;--panel2:#20232b;--ink:#d7dae0;--mut:#8b91a0;--line:#2c303a;
+--addr:#d58b48;--mn:#5aa9e6;--reg:#c8cdd6;--num:#9bd16b;--str:#e0a85a;--com:#5f8c6a;--jmp:#e24b4a;--lbl:#d479c9;--acc:#4f8cff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1{font:600 17px/1 Inter,sans-serif;margin:0;letter-spacing:-.01em}
+.top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px max(4vw,14px);background:var(--panel);border-bottom:1px solid var(--line)}
+.logo{display:flex;align-items:center;gap:9px}
+.logo b{width:26px;height:26px;border-radius:6px;background:var(--acc);color:#fff;display:grid;place-items:center;font:700 13px/1 Inter;font-style:normal}
+.sub{color:var(--mut);font-size:13px}
+.tabs{display:flex;gap:2px;margin-left:auto;background:var(--panel2);padding:3px;border-radius:9px}
+.tabs button{font:500 13px Inter;color:var(--mut);background:none;border:0;padding:7px 14px;border-radius:7px;cursor:pointer}
+.tabs button.on{background:var(--acc);color:#fff}
+.wrap{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:0;min-height:calc(100vh - 51px)}
+.src{border-right:1px solid var(--line);display:flex;flex-direction:column;background:var(--panel)}
+.srch{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.srch span{font-size:12px;color:var(--mut)}
+textarea{flex:1;width:100%;border:0;resize:none;background:var(--bg);color:var(--ink);font:13px/1.55 'JetBrains Mono',ui-monospace,monospace;padding:14px;outline:none}
+button.act{font:500 13px Inter;color:var(--ink);background:var(--panel2);border:1px solid var(--line);padding:7px 12px;border-radius:7px;cursor:pointer}
+button.act:hover{border-color:var(--acc)}
+button.act.pri{background:var(--acc);color:#fff;border-color:var(--acc)}
+.doc{overflow:auto;background:var(--bg);position:relative}
+.view{display:none}.view.on{display:block}
+/* disasm */
+pre.dis{margin:0;padding:16px;font:13px/1.65 'JetBrains Mono',ui-monospace,monospace;white-space:pre;tab-size:4}
+.dis .a{color:var(--addr)}.dis .m{color:var(--mn);font-weight:500}.dis .r{color:var(--reg)}
+.dis .n{color:var(--num)}.dis .s{color:var(--str)}.dis .c{color:var(--com);font-style:italic}
+.dis .j{color:var(--jmp);font-weight:500}.dis .l{color:var(--lbl);font-weight:500}
+.dis .fn{color:#fff;font-weight:600}.dis .sec{color:var(--mut)}
+.dis .hd{display:block;border-top:1px dashed var(--line);margin-top:10px;padding-top:4px}
+/* graph */
+#gwrap{padding:18px;min-width:max-content}
+#g{display:block}
+.blk rect{fill:var(--panel2);stroke:var(--line);stroke-width:1}
+.blk.entry rect{stroke:var(--acc)}
+.blk.ret rect{stroke:#5f8c6a}
+.blk text{font:12px/1.3 'JetBrains Mono',monospace}
+.blk .bh{fill:var(--lbl);font-weight:700}
+.blk .bi{fill:var(--ink)}
+.blk .bm{fill:var(--mn)}
+.blk .bj{fill:var(--jmp)}
+.edge{fill:none;stroke-width:1.6}
+.edge.t{stroke:#639922}.edge.f{stroke:#e24b4a}.edge.u{stroke:#5aa9e6}
+.leg{display:flex;gap:16px;flex-wrap:wrap;padding:10px 18px;color:var(--mut);font-size:12px;border-bottom:1px solid var(--line);background:var(--panel)}
+.leg i{display:inline-block;width:18px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
+.empty{padding:40px;color:var(--mut);text-align:center;font-size:14px}
+@media(max-width:760px){.wrap{grid-template-columns:1fr}.src{border-right:0;border-bottom:1px solid var(--line)}textarea{min-height:200px}.tabs{margin-left:0;width:100%}.tabs button{flex:1}}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="logo"><b>IDA</b><div><h1>IDA View</h1><div class="sub">Listing → document désassemblé</div></div></div>
+  <div class="tabs">
+    <button id="tdis" class="on" onclick="setView('dis')">IDA View-A</button>
+    <button id="tg" onclick="setView('g')">Graph view</button>
+  </div>
+</div>
+<div class="wrap">
+  <div class="src">
+    <div class="srch">
+      <span>Colle un listing (Ghidra ou objdump&nbsp;-d)</span>
+      <button class="act pri" onclick="run()">Convertir</button>
+      <button class="act" onclick="demo()">Exemple</button>
+      <button class="act" id="cp" onclick="copyDoc()">Copier</button>
+    </div>
+    <textarea id="in" spellcheck="false" placeholder="        00101207 8b 55 f4        MOV        EDX,dword ptr [RBP + local_14]&#10;        0010120a 48 8b 45 f8     MOV        RAX,qword ptr [RBP + local_10]&#10;        ..."></textarea>
+  </div>
+  <div class="doc">
+    <div id="dis" class="view on"><div class="empty">Colle ton désassemblage à gauche puis « Convertir ».</div></div>
+    <div id="g" class="view">
+      <div class="leg"><span><i style="background:#639922"></i>branche vraie</span><span><i style="background:#e24b4a"></i>branche fausse</span><span><i style="background:#5aa9e6"></i>saut / chute</span></div>
+      <div id="gwrap"><div class="empty">Le graphe des blocs apparaît ici.</div></div>
+    </div>
+  </div>
+</div>
+<script>
+{
+const JMP=['jmp','je','jne','jz','jnz','jg','jge','jl','jle','ja','jae','jb','jbe','js','jns','jo','jno','jc','jnc','jp','jnp','loop','call'];
+const COND=['je','jne','jz','jnz','jg','jge','jl','jle','ja','jae','jb','jbe','js','jns','jo','jno','jc','jnc','jp','jnp'];
+const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+// Parse one logical line from Ghidra or objdump into {addr, mn, ops, comment, label, section, fn, raw}
+function parseLines(text){
+  const out=[];
+  for(let raw of text.split('\n')){
+    const line=raw.replace(/\r/,'');
+    if(!line.trim())continue;
+    // Ghidra section comment  //  .text
+    let m;
+    // function header line: "undefined main()" or "int main(...)" preceded elsewhere; detect a bare label line
+    // Ghidra label:  "   LAB_00101207   XREF..."  or  "loc_11FE"  or "main   XREF"
+    // objdump label: "0000000000001207 <main>:"
+    if(m=line.match(/^0*([0-9a-fA-F]+)\s+<([^>]+)>:/)){
+      out.push({type:'fn',addr:m[1].toLowerCase(),name:m[2]});continue;
+    }
+    // Ghidra address line: optional leading spaces, hex addr, hex bytes, MNEMONIC, operands
+    if(m=line.match(/^\s*([0-9a-fA-F]{4,})\s+((?:[0-9a-fA-F]{2}\s+)+)\s*([A-Za-z][A-Za-z0-9.]*)\b\s*(.*)$/)){
+      const addr=m[1].toLowerCase();
+      let rest=m[4]||'';let com='';
+      const ci=rest.search(/\s{2,}(?:=|;|XREF|[A-Za-z].*)/);
+      // split trailing comment on long whitespace gap containing = or ;
+      const cm=rest.match(/\s{2,}(=.*|;.*)$/);
+      if(cm){com=cm[1];rest=rest.slice(0,cm.index).trim();}
+      out.push({type:'ins',addr,mn:m[3].toLowerCase(),ops:rest.trim(),com});continue;
+    }
+    // objdump instruction: "  1207:\t8b 55 f4\tmov    %edx,..."
+    if(m=line.match(/^\s*([0-9a-fA-F]+):\s+((?:[0-9a-fA-F]{2}\s?)+)\t?\s*([a-z][a-z0-9.]*)\s*(.*)$/)){
+      let rest=(m[4]||'').trim();let com='';
+      const cm=rest.match(/(;.*|#.*|<[^>]*>\s*$)/);
+      if(cm){com=cm[1];rest=rest.slice(0,cm.index).trim();}
+      out.push({type:'ins',addr:m[1].toLowerCase(),mn:m[3].toLowerCase(),ops:rest,com});continue;
+    }
+    // Ghidra label token (LAB_, loc_, FUN_, caseD_, switchD_ or a plain symbol with XREF)
+    if(m=line.match(/^\s*((?:LAB_|loc_|FUN_|SUB_|caseD_|switchD_|DAT_|s_)[0-9A-Za-z_:]+)\b/)){
+      out.push({type:'lbl',name:m[1]});continue;
+    }
+    if(m=line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s+XREF\[/)){
+      out.push({type:'lbl',name:m[1]});continue;
+    }
+  }
+  return out;
+}
+
+// find jump target label inside operand string
+function jumpTarget(ops){
+  const m=ops.match(/\b((?:LAB_|loc_|FUN_|SUB_)[0-9A-Za-z_]+)\b/);
+  if(m)return m[1];
+  const h=ops.match(/\b(0x)?([0-9a-fA-F]{4,})\b/);
+  if(h)return (h[2]).toLowerCase();
+  return null;
+}
+
+function colorOps(ops){
+  let s=esc(ops);
+  s=s.replace(/&quot;[^&]*&quot;|"[^"]*"/g,x=>'<span class="s">'+x+'</span>');
+  s=s.replace(/\b(0x[0-9a-fA-F]+|-?\b\d+\b)/g,'<span class="n">$1</span>');
+  s=s.replace(/\b((?:LAB_|loc_|FUN_|SUB_|DAT_|s_)[0-9A-Za-z_]+)\b/g,'<span class="l">$1</span>');
+  s=s.replace(/\b([RE]?[A-D]X|[RE]?[SD]I|[RE]?[BS]P|R\d+[DWB]?|[A-D][LH]|[CD][SL]|[EF]S|GS|[XY]MM\d+|dword|qword|word|byte|ptr)\b/gi,'<span class="r">$1</span>');
+  return s;
+}
+
+function renderDis(items){
+  let h='';
+  for(const it of items){
+    if(it.type==='fn'){h+='<span class="hd fn">'+esc(it.name)+'   ; '+it.addr+'</span>';continue;}
+    if(it.type==='lbl'){h+='<span class="l">'+esc(it.name)+':</span>\n';continue;}
+    if(it.type==='ins'){
+      const isj=JMP.includes(it.mn);
+      const mc=isj?'j':'m';
+      const a='<span class="a">'+it.addr.padStart(8,'0')+'</span>';
+      const mn='<span class="'+mc+'">'+esc(it.mn.padEnd(7))+'</span>';
+      const op=' '+colorOps(it.ops);
+      const com=it.com?'   <span class="c">'+esc(it.com)+'</span>':'';
+      h+=a+'  '+mn+op+com+'\n';
+    }
+  }
+  const d=document.getElementById('dis');
+  d.innerHTML=h?'<pre class="dis">'+h+'</pre>':'<div class="empty">Aucune instruction reconnue. Vérifie le format (Ghidra ou objdump).</div>';
+}
+
+// build basic blocks for graph
+function buildBlocks(items){
+  const ins=items.filter(i=>i.type==='ins'||i.type==='lbl'||i.type==='fn');
+  // map addr -> index of instruction
+  const blocks=[];let cur=null;
+  const startNew=(label)=>{cur={label:label||null,ins:[],addr:null,succ:[]};blocks.push(cur);};
+  const labelAddrNext={};// label name -> will resolve to first ins addr
+  let pendingLabel=null;
+  for(const it of items){
+    if(it.type==='fn'){startNew(it.name);pendingLabel=null;continue;}
+    if(it.type==='lbl'){startNew(it.name);pendingLabel=null;continue;}
+    if(it.type==='ins'){
+      if(!cur)startNew(null);
+      if(cur.addr===null)cur.addr=it.addr;
+      cur.ins.push(it);
+      if(JMP.includes(it.mn)&&it.mn!=='call'){
+        it._jt=jumpTarget(it.ops);
+        // end block after a jump
+        const brk=cur;cur=null;
+        if(COND.includes(it.mn)){brk._cond=true;brk._tgt=it._jt;}
+        else{brk._uncond=true;brk._tgt=it._jt;}
+      } else if(it.mn==='ret'||it.mn==='retn'||it.mn==='leave'&&false){
+        cur._isret=true;cur=null;
+      } else if(it.mn==='ret'||it.mn==='retn'){cur._isret=true;cur=null;}
+    }
+  }
+  // resolve targets: label name or addr -> block
+  const byLabel={},byAddr={};
+  blocks.forEach((b,i)=>{if(b.label)byLabel[b.label]=i;if(b.addr)byAddr[b.addr]=i;b.idx=i;});
+  const find=(t)=>{if(t==null)return -1;if(byLabel[t]!=null)return byLabel[t];const tl=(''+t).toLowerCase();if(byAddr[tl]!=null)return byAddr[tl];
+    // try addr suffix match (loc_11FE vs 001011fe)
+    for(const a in byAddr){if(a.endsWith(tl)||tl.endsWith(a))return byAddr[a];}
+    // label suffix (loc_125F)
+    for(const l in byLabel){if(l.toLowerCase().includes(tl))return byLabel[l];}
+    return -1;};
+  blocks.forEach((b,i)=>{
+    const last=b.ins[b.ins.length-1];
+    if(b._cond){const t=find(b._tgt);if(t>=0)b.succ.push({to:t,k:'t'});if(i+1<blocks.length)b.succ.push({to:i+1,k:'f'});}
+    else if(b._uncond){const t=find(b._tgt);if(t>=0)b.succ.push({to:t,k:'u'});}
+    else if(!b._isret&&i+1<blocks.length){b.succ.push({to:i+1,k:'u'});}
+  });
+  return blocks.filter(b=>b.ins.length||b.label);
+}
+
+function renderGraph(items){
+  const blocks=buildBlocks(items);
+  const wrap=document.getElementById('gwrap');
+  if(!blocks.length){wrap.innerHTML='<div class="empty">Aucun bloc à tracer.</div>';return;}
+  // layout: simple layered by order, each block a box; place in a single column with lane offsets
+  const PAD=14,LH=17,BW=320,GAPY=46,X0=30;
+  let y=20;const pos=[];
+  blocks.forEach((b,i)=>{
+    const lines=(b.label?1:0)+b.ins.length;
+    const h=PAD*2+lines*LH;
+    // stagger x a little by depth parity for readability
+    const x=X0+((i%2)*30);
+    pos.push({x,y,w:BW,h});y+=h+GAPY;
+  });
+  const totalH=y+20,totalW=X0+BW+90;
+  let svg='<svg id="g" width="'+totalW+'" height="'+totalH+'" viewBox="0 0 '+totalW+' '+totalH+'">';
+  // edges first
+  blocks.forEach((b,i)=>{
+    for(const s of b.succ){
+      const p=pos[i],q=pos[s.to];
+      const x1=p.x+p.w/2,y1=p.y+p.h,x2=q.x+q.w/2,y2=q.y;
+      let d;
+      if(s.to>i){d='M'+x1+' '+y1+' C '+x1+' '+(y1+22)+' '+x2+' '+(y2-22)+' '+x2+' '+y2;}
+      else{// back edge: route to the right
+        const rx=Math.max(p.x+p.w,q.x+q.w)+40;
+        d='M'+(p.x+p.w)+' '+(p.y+p.h/2)+' C '+rx+' '+(p.y+p.h/2)+' '+rx+' '+(q.y+q.h/2)+' '+(q.x+q.w)+' '+(q.y+q.h/2);
+      }
+      svg+='<path class="edge '+s.k+'" d="'+d+'" marker-end="url(#ah'+s.k+')"/>';
+    }
+  });
+  // blocks
+  blocks.forEach((b,i)=>{
+    const p=pos[i];
+    const cls=i===0?'entry':(b._isret?'ret':'');
+    svg+='<g class="blk '+cls+'">';
+    svg+='<rect x="'+p.x+'" y="'+p.y+'" width="'+p.w+'" height="'+p.h+'" rx="6"/>';
+    let ty=p.y+PAD+12;
+    if(b.label){svg+='<text class="bh" x="'+(p.x+12)+'" y="'+ty+'">'+esc(b.label)+':</text>';ty+=LH;}
+    for(const it of b.ins){
+      const isj=JMP.includes(it.mn)&&it.mn!=='call';
+      const mc=isj?'bj':'bm';
+      svg+='<text x="'+(p.x+12)+'" y="'+ty+'">'
+        +'<tspan class="'+mc+'">'+esc(it.mn.padEnd(6))+'</tspan>'
+        +'<tspan class="bi"> '+esc(it.ops.length>34?it.ops.slice(0,33)+'…':it.ops)+'</tspan></text>';
+      ty+=LH;
+    }
+    svg+='</g>';
+  });
+  // arrow markers
+  svg='<svg id="g" width="'+totalW+'" height="'+totalH+'" viewBox="0 0 '+totalW+' '+totalH+'"><defs>'
+    +['t:#639922','f:#e24b4a','u:#5aa9e6'].map(c=>{const[k,col]=c.split(':');
+      return '<marker id="ah'+k+'" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L8 5L1 9" fill="none" stroke="'+col+'" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>';}).join('')
+    +'</defs>'+svg.slice(svg.indexOf('>')+1);
+  wrap.innerHTML=svg;
+}
+
+let LAST=[];
+function plainDoc(items){
+  let h='';
+  for(const it of items){
+    if(it.type==='fn'){h+='\n'+it.name+'   ; '+it.addr+'\n';continue;}
+    if(it.type==='lbl'){h+=it.name+':\n';continue;}
+    if(it.type==='ins'){
+      const com=it.com?'   '+it.com:'';
+      h+=it.addr.padStart(8,'0')+'  '+it.mn.padEnd(7)+' '+it.ops+com+'\n';
+    }
+  }
+  return h;
+}
+async function copyDoc(){
+  const btn=document.getElementById('cp');
+  if(!LAST.length){btn.textContent='Rien à copier';setTimeout(()=>btn.textContent='Copier',1400);return;}
+  try{await navigator.clipboard.writeText(plainDoc(LAST));btn.textContent='Copié ✓';}
+  catch(e){btn.textContent='Échec copie';}
+  setTimeout(()=>btn.textContent='Copier',1400);
+}
+function run(){
+  const t=document.getElementById('in').value;
+  LAST=parseLines(t);
+  renderDis(LAST);
+  renderGraph(LAST);
+}
+function setView(v){
+  document.getElementById('dis').classList.toggle('on',v==='dis');
+  document.getElementById('g').classList.toggle('on',v==='g');
+  document.getElementById('tdis').classList.toggle('on',v==='dis');
+  document.getElementById('tg').classList.toggle('on',v==='g');
+}
+const SAMPLE=`                             main                                            XREF[4]
+        001011a9 f3 0f 1e fa     ENDBR64
+        001011ad 55              PUSH       RBP
+        001011ae 48 89 e5        MOV        RBP,RSP
+        001011b1 48 83 ec 20     SUB        RSP,0x20
+        001011b5 89 7d ec        MOV        dword ptr [RBP + local_1c],EDI
+        001011b8 48 89 75 e0     MOV        qword ptr [RBP + local_28],RSI
+        001011bc c7 45 f4        MOV        dword ptr [RBP + local_14],0x0
+        001011c3 48 8b 45 e0     MOV        RAX,qword ptr [RBP + local_28]
+        001011c7 48 8b 40 08     MOV        RAX,qword ptr [RAX + 0x8]
+        001011cb 48 89 45 f8     MOV        qword ptr [RBP + local_10],RAX
+        001011cf c6 45 f3 00     MOV        byte ptr [RBP + local_15],0x0
+        001011d3 83 7d ec 02     CMP        dword ptr [RBP + local_1c],0x2
+        001011d7 74 25           JZ         loc_11FE
+                             loc_11D9                                        XREF[1]
+        001011d9 48 8b 45 e0     MOV        RAX,qword ptr [RBP + local_28]
+        001011e3 48 8d 05        LEA        RAX,[s_help:_%s_<password>]
+        001011f2 e8 99 fe ff ff  CALL       printf
+        001011f7 b8 ff ff ff ff  MOV        EAX,0xffffffff
+        001011fc eb 7b           JMP        loc_1279
+                             loc_11FE                                        XREF[1]
+        001011fe c7 45 f4        MOV        dword ptr [RBP + local_14],0x0
+        00101205 eb 58           JMP        loc_125F
+                             loc_1207                                        XREF[1]
+        00101207 8b 55 f4        MOV        EDX,dword ptr [RBP + local_14]
+        0010121d e8 7e fe ff ff  CALL       srand
+        00101222 e8 89 fe ff ff  CALL       rand
+        00101240 48 39 c2        CMP        RDX,RAX
+        00101243 74 16           JZ         loc_125B
+        00101245 48 8d 05        LEA        RAX,[s_Wrong_Password]
+        0010124f e8 2c fe ff ff  CALL       puts
+        00101254 b8 ff ff ff ff  MOV        EAX,0xffffffff
+        00101259 eb 1e           JMP        loc_1279
+                             loc_125B                                        XREF[1]
+        0010125b 83 45 f4 01     ADD        dword ptr [RBP + local_14],0x1
+                             loc_125F                                        XREF[1]
+        0010125f 83 7d f4 05     CMP        dword ptr [RBP + local_14],0x5
+        00101263 76 a2           JBE        loc_1207
+        00101265 48 8d 05        LEA        RAX,[DAT_00102028]
+        0010126f e8 0c fe ff ff  CALL       puts
+        00101274 b8 00 00 00 00  MOV        EAX,0x0
+                             loc_1279                                        XREF[2]
+        00101279 c9              LEAVE
+        0010127a c3              RET`;
+function demo(){document.getElementById('in').value=SAMPLE;run();}
+window.run=run;window.setView=setView;window.demo=demo;window.copyDoc=copyDoc;
+demo();
+}
+</script>
+</body>
+</html>
